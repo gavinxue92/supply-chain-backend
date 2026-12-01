@@ -35,6 +35,7 @@ public class SecurityConfiguration {
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             AdminSessionFilter adminSessionFilter,
+            MemberSessionFilter memberSessionFilter,
             CorsConfigurationSource corsConfigurationSource,
             ObjectMapper objectMapper) throws Exception {
         CookieCsrfTokenRepository csrfRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
@@ -46,6 +47,7 @@ public class SecurityConfiguration {
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(csrfRepository)
                         .csrfTokenRequestHandler(csrfRequestHandler)
+                        .ignoringRequestMatchers("/api/v1/members/**")
                         .sessionAuthenticationStrategy(new NullAuthenticatedSessionStrategy()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .formLogin(AbstractHttpConfigurer::disable)
@@ -55,6 +57,11 @@ public class SecurityConfiguration {
                         .requestMatchers("/api/v1/health", "/api/v1/admin/auth/csrf",
                                 "/api/v1/admin/auth/login", "/api/v1/openapi/**",
                                 "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/v1/members/register", "/api/v1/members/login").permitAll()
+                        .requestMatchers("/api/v1/members/me", "/api/v1/members/logout")
+                        .access((authentication, context) -> new AuthorizationDecision(
+                                isMemberUser(authentication.get())))
                         .requestMatchers("/api/v1/admin/auth/change-password")
                         .access((authentication, context) -> new AuthorizationDecision(
                                 isChangingPassword(authentication.get())))
@@ -87,6 +94,7 @@ public class SecurityConfiguration {
                                 isAdminUser(authentication.get()) && !mustChangePassword(authentication.get())))
                         .anyRequest().denyAll())
                 .addFilterBefore(adminSessionFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(memberSessionFilter, UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint((request, response, exception) ->
                                 writeError(response, objectMapper, 401, "Authentication required"))
@@ -143,6 +151,12 @@ public class SecurityConfiguration {
     private boolean mustChangePassword(Authentication authentication) {
         return isAdminUser(authentication)
                 && ((AdminPrincipal) authentication.getPrincipal()).mustChangePassword();
+    }
+
+    private boolean isMemberUser(Authentication authentication) {
+        return authentication != null
+                && authentication.isAuthenticated()
+                && authentication.getPrincipal() instanceof MemberPrincipal;
     }
 
     private void writeError(

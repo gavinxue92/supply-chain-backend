@@ -105,7 +105,8 @@ cd /opt/mattTest && bash ops/update.sh
 | `app 已替换` | 镜像重建完成 |
 | `健康：{"success":true,...}` | 容器起来了 |
 | `店铺信息 -> 200`、`搜索热词 -> 200` | 新接口通了 |
-| `当前 OpenAPI 路径数：40` | 与预期基线一致 |
+| `会员登录路径 -> 存在`、`管理端会员列表路径 -> 存在` 等六行 | 会员接口随镜像上线 |
+| `当前 OpenAPI 路径数：46` | 与预期基线一致 |
 
 任何 `/XX/` 红行都会中断脚本。**脚本不会删数据**，停在哪儿查哪儿，日志在 `/opt/logs/update-*.log`。
 
@@ -184,7 +185,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://212.64.84.45:8080/api/v1/search/
 ```bash
 curl -s http://212.64.84.45:8080/api/v1/openapi | grep -o '"/api/v1[^"]*"' | sort -u | wc -l
 ```
-预期：`40`。
+预期：`46`。
 
 图片档位是否生效（把 `<图片key>` 换成一个真实的 `object_key`）：
 
@@ -197,7 +198,7 @@ curl -s -o /dev/null -w '%{http_code} %{size_download}\n' 'http://212.64.84.45:8
 
 | 指标 | 本次发布前 | 本次发布后 |
 |---|---|---|
-| OpenAPI 路径数 | 33 | 40 |
+| OpenAPI 路径数 | 40 | 46 |
 | `/api/v1/shop` | 401 | 200 |
 | `/api/v1/search/hot-keywords` | 401 | 200 |
 | 单图体积（列表场景） | 6,111,854 B | ~26,000 B |

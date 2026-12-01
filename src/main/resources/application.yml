@@ -24,6 +24,8 @@ app:
       bucket: ${APP_MEDIA_STORAGE_BUCKET:product-media}
       upload-expiration-seconds: ${APP_MEDIA_UPLOAD_EXPIRATION_SECONDS:300}
       public-base-url: ${APP_MEDIA_PUBLIC_BASE_URL:http://localhost:8080}
+  member:
+    session-ttl: ${APP_MEMBER_SESSION_TTL:P7D}
   security:
     cookie-secure: ${APP_COOKIE_SECURE:true}
     allowed-origins: ${APP_ALLOWED_ORIGINS:http://localhost:5173}

@@ -183,16 +183,32 @@ check() {
     warn "$name  ->  $code  （$path）"
   fi
 }
+check_openapi_path() {
+  local path="$1" name="$2" body="${3:-}"
+  if printf '%s' "$body" | grep -Fq -- "$path"; then
+    ok "$name  ->  存在（$path）"
+  else
+    warn "$name  ->  缺失（$path）"
+  fi
+}
 if [ "$DRY_RUN" = 0 ]; then
   check "/api/v1/health" "健康检查"
   check "/api/v1/categories" "分类树"
   check "/api/v1/shop" "店铺信息"
   check "/api/v1/search/hot-keywords" "搜索热词"
   check "/api/v1/products?page=1&pageSize=2" "产品分页"
-  PATHS="$(curl -s -m 10 http://127.0.0.1:8080/api/v1/openapi 2>/dev/null | grep -o '"/api/v1[^"]*"' | sort -u | wc -l || true)"
+  OPENAPI_BODY="$(curl -s -m 10 http://127.0.0.1:8080/api/v1/openapi 2>/dev/null || true)"
+  check_openapi_path "/api/v1/members/register" "会员注册路径" "$OPENAPI_BODY"
+  check_openapi_path "/api/v1/members/login" "会员登录路径" "$OPENAPI_BODY"
+  check_openapi_path "/api/v1/members/me" "当前会员路径" "$OPENAPI_BODY"
+  check_openapi_path "/api/v1/members/logout" "会员退出路径" "$OPENAPI_BODY"
+  check_openapi_path "/api/v1/admin/members" "管理端会员列表路径" "$OPENAPI_BODY"
+  check_openapi_path "/api/v1/admin/members/{id}/active" "管理端会员启停路径" "$OPENAPI_BODY"
+  PATHS="$(printf '%s' "$OPENAPI_BODY" | grep -o '"/api/v1[^"]*"' | sort -u | wc -l || true)"
   printf '  当前 OpenAPI 路径数：%s（部署前基线可与本机 docs/openapi.json 对比）\n' "${PATHS:-未知}"
 else
   printf '  [dry-run] 跳过接口验收\n'
+  printf '  [dry-run] 将检查 6 个会员路径：/api/v1/members/{register,login,me,logout}、/api/v1/admin/members、/api/v1/admin/members/{id}/active\n'
 fi
 
 step "9/9 完成"
