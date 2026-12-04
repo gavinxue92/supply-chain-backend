@@ -3,4 +3,5 @@
 # .env 值末尾带 \r 会导致密码不匹配，YAML 同理
 *.sh           text eol=lf
 *.example      text eol=lf
+*.tpl          text eol=lf
 docker-compose*.yml text eol=lf
