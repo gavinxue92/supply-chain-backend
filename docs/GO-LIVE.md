@@ -306,6 +306,7 @@ cd /opt/mattTest && docker compose -f docker-compose.lite.yml up -d app
 | `ops/https.sh` | **一次性**：从 http+IP 切到 https+域名 |
 | `ops/nginx-supply-chain.conf.tpl` | `https.sh` 用的 nginx 模板 |
 | `ops/RUNBOOK.md` | 日常发版照着抄的命令清单 |
+| `docs/MIGRATE-CLOUD.md` | **一次性**：从腾讯云试用机迁到阿里云（含买机、搬数据、备案服务码） |
 | 本文档 | 正式版上线的一次性清单 |
 
 > `https.sh` 只在"上正式版"时跑一次；日常发版仍然只用 `update.sh` + `admin.sh`。
