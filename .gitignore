@@ -14,6 +14,9 @@
 # Maven build output
 target/
 
+# IDEA compiler output
+out/
+
 # Logs, JVM crash dumps, and temporary files
 *.log
 hs_err_pid*
