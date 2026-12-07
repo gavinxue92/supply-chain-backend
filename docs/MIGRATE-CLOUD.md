@@ -59,7 +59,7 @@
 
 | 阶段 | 耗时 | 能否并行 |
 |---|---|---|
-| 第 1–5 步：新机就位 + 数据搬完 | 2–4 小时（首次构建占大头） | —— |
+| 第 1–5 步：新机就位 + 数据搬完 | 2–4 小时（首次构建占大头，含 2.1 的 deploy key 与预拉镜像） | —— |
 | 第 6 步：验收（IP 直连） | 30 分钟 | —— |
 | 第 7 步：备案 | 提交 1 小时，审核 3–22 个工作日 | 与小程序备案、域名实名并行 |
 | 第 8–9 步：切 HTTPS + 小程序 | 1 小时 | 等备案通过 |
@@ -192,17 +192,144 @@ printf '{"registry-mirrors":["https://<你的ID>.mirror.aliyuncs.com"]}\n' > /et
 
 预期：无输出，`docker info | grep -A2 Mirrors` 能看到刚写的地址。没有这个需求就跳过。
 
+### 2.1 三个实测坑（先看再往下走）
+
+这三条是 2026-12 在新机上实际踩到的。按对应步骤处理完再往下走，别等到 `deploy.sh` 报错回头查。
+
+#### 坑 A｜GitHub HTTPS 被污染，clone 必须走 SSH
+
+【新机】实测：`github.com` 被解析到 `57.155.223.240`（不是真实 GitHub IP），`curl https://github.com` 443 超时；
+但 `codeload.github.com`、`github.com:22`、`ssh.github.com:443` 都通。
+所以 HTTPS 形式的 `git clone` 一定会卡死，**不要等它超时**，直接走 SSH deploy key。
+
+【新机】生成专用部署密钥（无口令，只用于拉代码）：
+
+```bash
+test -f /root/.ssh/github_deploy || ssh-keygen -t ed25519 -N "" -f /root/.ssh/github_deploy -C "aliyun-<新机IP>"
+```
+
+【新机】写 SSH 配置，让 `git@github.com` 使用这把钥匙：
+
+```bash
+mkdir -p /root/.ssh && printf 'Host github.com\n  HostName github.com\n  User git\n  IdentityFile /root/.ssh/github_deploy\n  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\n' >> /root/.ssh/config && chmod 700 /root/.ssh && chmod 600 /root/.ssh/config
+```
+
+【新机】打印公钥：
+
+```bash
+cat /root/.ssh/github_deploy.pub
+```
+
+【本地】把上面这整行公钥登记到 GitHub，**两个仓库都要加**：
+
+```
+https://github.com/gavinxue92/supply-chain-backend/settings/keys
+https://github.com/gavinxue92/supply-chain-admin/settings/keys
+```
+
+点 Add deploy key，Title 写 `aliyun-shenzhen`，**不要勾 Allow write access**（服务器只读拉代码）。
+
+【新机】验证认证：
+
+```bash
+timeout 20 ssh -o BatchMode=yes -T git@github.com
+```
+
+预期：`Hi gavinxue92! You've successfully authenticated...`；出现 `Permission denied` 说明公钥没加或没加在这个账号下。
+
+于是第 3 步的 clone 用 SSH 地址；第 6 步的 `admin.sh` 也要传 SSH 形式的管理端仓库地址：
+
+```bash
+git clone git@github.com:gavinxue92/supply-chain-backend.git /opt/mattTest
+```
+
+```bash
+REPO_URL=git@github.com:gavinxue92/supply-chain-admin.git bash ops/admin.sh --init-nginx
+```
+
+【本地】反过来，如果你自己的 WiFi 封出站 22 但 443 通（本地 `git push` 报 schannel 错误或 22 超时），把**本地仓库**的 origin 改走 443 端口的 SSH：
+
+```bash
+git -C <本地仓库目录> remote set-url origin ssh://git@ssh.github.com:443/gavinxue92/supply-chain-backend.git
+```
+
+> 这只是本地仓库的 remote 配置。服务器上的 `git pull` 仍用 22 端口的 `git@github.com`，两者互不影响。
+
+#### 坑 B｜`minio/minio` 镜像已从 Docker Hub 下架
+
+现象是 `deploy.sh` 拉镜像时报：
+
+```
+Error response from daemon: error from registry: denied
+```
+
+时间线：2025-10 MinIO 停发社区版二进制与镜像；2026-04 GitHub 仓库归档；**2026-09-11 Docker Hub 上的 `minio/minio` 被删除**；quay.io 同名仓库匿名拉取现在也返回 401。
+旧机因为镜像早就在本地缓存里所以照常跑，但**任何新机、清过缓存的机器都拉不到**。
+
+处置：用 `pgsty/minio`（Pigsty 维护的社区分支），入口同为 `minio server`、证书路径同为 `/root/.minio/certs`、环境变量一致；拉下来后**打回 compose 期望的标签**，`docker-compose.lite.yml` 和 Java 代码都不用改。
+
+【新机】先确认加速器上有这个镜像：
+
+```bash
+docker manifest inspect docker.m.daocloud.io/pgsty/minio:latest
+```
+
+【新机】拉取并打标签：
+
+```bash
+docker pull docker.m.daocloud.io/pgsty/minio:latest && docker tag docker.m.daocloud.io/pgsty/minio:latest minio/minio:latest
+```
+
+【新机】确认本地标签就位：
+
+```bash
+docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep minio
+```
+
+预期：`minio/minio:latest` 约 216MB。若 daocloud 不可用，把前缀换成 `docker.1ms.run`、`docker.1panel.live`、`hub.rat.dev` 重试。
+
+另外三个镜像（`mysql:8.0`、`maven:3.9.9-eclipse-temurin-21`、`eclipse-temurin:21-jre`）在不同加速器上也可能被拒，建议在跑 `deploy.sh` 前预拉。以 mysql 为例，多加速器逐个回退：
+
+```bash
+for m in docker.1ms.run hub.rat.dev docker.m.daocloud.io docker.1panel.live; do timeout 600 docker pull "$m/mysql:8.0" && docker tag "$m/mysql:8.0" mysql:8.0 && break; done
+```
+
+> 安全提醒：社区版不会再收到补丁（CVE-2026-39414 只修在商业版 AIStor）。这套系统只做 put/get 图片、不开放 S3 Select，实际风险低。
+> 先把迁移和上线走完；以后要换存储就换 RustFS 或 SeaweedFS，都是 S3 兼容，后端只改 endpoint 和密钥两行配置。
+
+#### 坑 C｜Maven Central 直连只有约 35kB/s
+
+`Dockerfile` 的构建阶段默认从 `repo1.maven.org` 拉依赖。实测在这台 3M 带宽的新机上只有 **35kB/s**，首次构建会拖到几小时。
+当前 `Dockerfile` 已在构建阶段写入阿里云 Maven 镜像（提交 `078059b`，2026-12-07），本项目不用再改。
+
+【新机】确认 clone 下来的 `Dockerfile` 是新版：
+
+```bash
+head -4 /opt/mattTest/Dockerfile
+```
+
+预期：能看到 `maven.aliyun.com/repository/public`。看不到就先 `git pull` 到 `078059b`，**不要带着旧 Dockerfile 开始构建**。
+
+【新机】可对比验证速度（预期 200、1 秒内）：
+
+```bash
+curl -s -m 15 -o /dev/null -w '%{http_code} %{time_total}s\n' https://maven.aliyun.com/repository/public/org/springframework/boot/spring-boot-starter-parent/3.5.7/spring-boot-starter-parent-3.5.7.pom
+```
+
+> 这个改动只在构建镜像里写 `settings.xml`，不影响运行时、不改应用配置。
+> 判断构建有没有走对源：看日志里的 `Downloaded from aliyun`；看到 `Downloaded from central` 就是 Dockerfile 版本不对。
+
 ---
 
 ## 3. 拉代码
 
-【新机】clone（仓库是私有的，用户名填 GitHub 账号，密码粘贴 **Personal Access Token**，不是登录密码）：
+【新机】clone（**必须走 SSH deploy key**，见 2.1 坑 A；这台机器上 HTTPS 访问 GitHub 超时）：
 
 ```bash
-git clone https://github.com/gavinxue92/supply-chain-backend.git /opt/mattTest
+git clone git@github.com:gavinxue92/supply-chain-backend.git /opt/mattTest
 ```
 
-预期：`Cloning into '/opt/mattTest'...`，结尾无报错。
+预期：`Cloning into '/opt/mattTest'...`，结尾无报错。若报 `Permission denied (publickey)`，回 2.1 坑 A 检查公钥是否加到了 GitHub。
 
 > 目录名**必须**是 `/opt/mattTest`。`ops/` 下所有脚本的默认值都是它，改名要逐个加 `--app`。
 
@@ -228,6 +355,20 @@ cd /opt/mattTest && bash ops/deploy.sh
 
 耗时：5M 带宽约 20–30 分钟，3M 带宽约 30–50 分钟（要拉 maven/jre/mysql/minio 四个镜像），**别中断**。
 卡在拉镜像不动是带宽问题，不是机器挂了。
+
+> **跑之前先满足两个前置条件**（否则必然返工，详见 2.1）：
+> 1. 坑 B：四个镜像已预拉到本地，特别是 `minio/minio:latest` 已用 `pgsty/minio` 打好标签——上游镜像已下架；
+> 2. 坑 C：`Dockerfile` 是含阿里云 Maven 镜像的 `078059b` 或更新版本——否则依赖以 35kB/s 下载。
+>
+> 建议放进 `tmux` 跑，SSH 断线不会中断构建：
+>
+> ```bash
+> tmux new-session -d -s deploy "cd /opt/mattTest && bash ops/deploy.sh"
+> ```
+>
+> ```bash
+> tmux capture-pane -pt deploy | tail -20
+> ```
 
 【新机】记下生成的密码（`.env` 里是随机密码，旧机的不再适用，这是刻意的——不复用旧密钥）：
 
@@ -377,14 +518,16 @@ curl -s -o /dev/null -w '%{http_code} %{content_type} %{size_download}\n' "http:
 【新机】构建并发布管理端，同时写 nginx 站点：
 
 ```bash
-cd /opt/mattTest && bash ops/admin.sh --init-nginx
+cd /opt/mattTest && REPO_URL=git@github.com:gavinxue92/supply-chain-admin.git bash ops/admin.sh --init-nginx
 ```
+
+> 脚本默认的 `REPO` 是 HTTPS 地址，在这台机器上会卡死（2.1 坑 A），必须用 `REPO_URL=git@...` 覆盖。
 
 预期：Node 就绪 → `依赖安装完成` → `构建通过` → `已发布 N 个 assets 文件` → `首页 200` 与 `/api 反代 -> 200`。
 2 核 2G 上要 5–15 分钟。网页终端里怕断线就改用下面这条，然后 `tail -f /opt/logs/admin-*.log` 看进度：
 
 ```bash
-cd /opt/mattTest && bash ops/admin.sh --init-nginx --detach
+cd /opt/mattTest && REPO_URL=git@github.com:gavinxue92/supply-chain-admin.git bash ops/admin.sh --init-nginx --detach
 ```
 
 【新机】三条自检：
@@ -593,6 +736,11 @@ cd /opt/mattTest && docker compose -f docker-compose.lite.yml up -d app
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `deploy.sh` 卡在拉镜像 | 3M 带宽 + 四个镜像约 2 GB | 等，或配镜像加速器，或本地 `docker save` 后 `docker load` |
+| `minio/minio:latest ... denied` | 上游 2026-09-11 把镜像从 Docker Hub 删了 | 按 2.1 坑 B 拉 `pgsty/minio` 并打回原标签，compose 不用改 |
+| Maven 日志出现 `Downloaded from central`，速率几十 kB/s | `Dockerfile` 不是含阿里云镜像的版本 | `git pull` 到 `078059b` 后重跑，详见 2.1 坑 C |
+| `git clone https://github.com/...` 一直卡住 | 境内出站 GitHub HTTPS 被污染（DNS 指向 `57.155.223.240`） | 改用 SSH deploy key，详见 2.1 坑 A |
+| 本地 `git push` 报 schannel 错误或 22 超时 | 本地 WiFi 封出站 22 | origin 改 `ssh://git@ssh.github.com:443/...`，详见 2.1 坑 A |
+| 连服务器 22 超时但 80 正常、ping 正常 | **本地 WiFi 封出站 22**，不是安全组问题 | 换手机热点；先用 `github.com:22` 做对照测试再判断 |
 | `deploy.sh` 报构建 OOM | 2G 内存 + Maven 编译 | 确认 `free -h` 有 swap；或本地构建镜像后 push |
 | 管理端登录 403 | `APP_ALLOWED_ORIGINS` 还是 localhost | 第 4 步那条 `sed`，然后重建 app |
 | 管理端能开、接口 502 | app 没起来 | `docker compose -f docker-compose.lite.yml logs --tail 100 app` |
@@ -613,6 +761,8 @@ cd /opt/mattTest && docker compose -f docker-compose.lite.yml up -d app
 3. **不要给 99/199 档做任何变配**，否则永久失去同价续费。
 4. **不要手工敲 `docker compose` 拼部署命令**，`ops/` 下的脚本是唯一入口（回滚和排错除外）。
 5. **不要复用旧机的 `.env`**，让 `deploy.sh` 生成新密码。
+6. **不要在新机上用 HTTPS 地址 clone/pull GitHub 仓库**（`admin.sh` 默认的 HTTPS 地址要用 `REPO_URL` 覆盖），见 2.1 坑 A。
+7. **不要在缺镜像、旧 Dockerfile 的状态下开始构建**：`minio/minio` 已下架，Maven Central 直连只有 35kB/s，见 2.1 坑 B/C。
 
 ---
 
